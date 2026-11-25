@@ -6,7 +6,7 @@ import { useAdmin } from "@/admin/context";
 import { DeleteConfirmationDialog } from "@/admin/dialogs";
 import { formatTtl, strategyLabel } from "@/admin/routing-model";
 import { IdentityChip, type RouteIdentity } from "@/admin/quota/AccountCard";
-import { TONE_COLOR, accountTitle, accountTone, cacheRate, healthStatus, planText, shortAccountName, successRate, visibleWindows, windowLabel, windowTone } from "@/admin/quota/model";
+import { TONE_COLOR, accountNickname, accountTone, cacheRate, healthStatus, planText, successRate, visibleWindows, windowLabel, windowTone } from "@/admin/quota/model";
 import { UsagePanel } from "@/admin/quota/UsagePanel";
 import { Legend, LegendItem, Meter, StackedBar } from "@/components/app/bars";
 import { Tag } from "@/components/app/badges";
@@ -309,7 +309,7 @@ function WeightedMembers({
 								<TableCell className="px-0 py-3">
 									<span className="flex items-center gap-2">
 										<span className="size-2 shrink-0 rounded-[2px]" style={{ background: seriesColor(index) }} />
-										<span className="truncate">{accountTitle(member)}</span>
+										<span className="truncate" title={member.oauth?.email ?? undefined}>{accountNickname(member)}</span>
 									</span>
 									<span className="block pl-4 text-[11.5px] text-faint">{memberMeta(member, quota, inGroup(member.id)?.rateLimited ?? (groupStats ? 0 : stats?.rateLimited))}</span>
 								</TableCell>
@@ -352,13 +352,13 @@ function WeightedMembers({
 				<SplitRow label="7 天实际" values={memberTokens} />
 				<Legend className="gap-x-4">
 					{members.map((member, index) => (
-						<LegendItem color={seriesColor(index)} key={member.id} label={shortAccountName(accountTitle(member))} />
+						<LegendItem color={seriesColor(index)} key={member.id} label={accountNickname(member)} />
 					))}
 				</Legend>
 				{exhausting.length ? (
 					<p className="flex items-center gap-1.5 text-xs text-warning">
 						<InfoIcon className="size-3.5" />
-						{exhausting.map((member) => shortAccountName(accountTitle(member))).join("、")} 将在重置前耗尽
+						{exhausting.map((member) => accountNickname(member)).join("、")} 将在重置前耗尽
 						{weighted ? `，当前权重 ${exhausting.map((member) => formatPercent(shareOf(member.id), 0)).join("、")}` : ""}。
 					</p>
 				) : null}
@@ -420,7 +420,7 @@ function FallbackOrder({
 									<span className="flex size-6 items-center justify-center rounded-full border text-xs font-semibold">{index + 1}</span>
 								</TableCell>
 								<TableCell>
-									<span className="block truncate">{accountTitle(member)}</span>
+									<span className="block truncate" title={member.oauth?.email ?? undefined}>{accountNickname(member)}</span>
 									<span className="block text-[11.5px] text-faint">
 										{[planText(quota?.planType ?? member.subscription?.planType), direct.length ? `也被 ${direct.map((entry) => entry.name).join("、")} 直连` : null]
 											.filter(Boolean)
@@ -447,7 +447,7 @@ function FallbackOrder({
 			{shared.length ? (
 				<p className={cn("flex items-center gap-1.5 text-xs text-muted-foreground")}>
 					<InfoIcon className="size-3.5" />
-					{shared.map((entry) => `${shortAccountName(accountTitle(entry.member))} 同时属于${entry.groups.map((other) => other.name).join("、")}`).join("；")}，两组将共享其额度。
+					{shared.map((entry) => `${accountNickname(entry.member)} 同时属于${entry.groups.map((other) => other.name).join("、")}`).join("；")}，两组将共享其额度。
 				</p>
 			) : null}
 		</>

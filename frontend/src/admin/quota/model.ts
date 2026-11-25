@@ -113,9 +113,9 @@ export function formatBurn(value: number | null): string {
 	return `${value.toFixed(digits)}%/h`;
 }
 
-/** Display name of a Codex account: its email when known. */
-export function accountTitle(account: Pick<CodexAccount, "name" | "oauth">): string {
-	return account.oauth?.email || account.name;
+/** Nickname of a Codex account, falling back to its email. */
+export function accountNickname(account: Pick<CodexAccount, "id" | "name" | "oauth">): string {
+	return account.name.trim() || account.oauth?.email || account.id;
 }
 
 /** "ops-team" from "ops-team@example.com". */

@@ -5,9 +5,9 @@ import type { AccountQuota, CodexAccount, SubscriptionInfo } from "@/admin-api";
 import { useAdmin } from "@/admin/context";
 import { AccountEditDialog } from "@/admin/dialogs";
 import { useAnalytics } from "@/admin/hooks";
-import { AccountCard, type RouteIdentity, type RoutingSource } from "@/admin/quota/AccountCard";
+import { AccountCard } from "@/admin/quota/AccountCard";
 import {
-	accountTitle,
+	accountNickname,
 	accountTone,
 	forecastCopy,
 	planText,
@@ -65,23 +65,10 @@ export default function CodexAccountsPage() {
 		)
 		.toSorted((left, right) => {
 			if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
-			if (sort === "name") return accountTitle(left).localeCompare(accountTitle(right));
+			if (sort === "name") return accountNickname(left).localeCompare(accountNickname(right));
 			if (sort === "usage") return (statsById.get(right.id)?.totalTokens ?? 0) - (statsById.get(left.id)?.totalTokens ?? 0);
 			return riskScore(quotaById.get(left.id), now) - riskScore(quotaById.get(right.id), now);
 		});
-
-	function sourcesFor(account: CodexAccount): RoutingSource[] {
-		const identitiesFor = (targetType: "group" | "account", targetId: string): RouteIdentity[] =>
-			state.routes
-				.filter((route) => route.targetType === targetType && route.targetId === targetId)
-				.map((route) => ({ id: route.userId, name: state.users.find((user) => user.id === route.userId)?.name ?? route.userId }));
-		const sources: RoutingSource[] = state.accountGroups
-			.filter((group) => group.accountIds.includes(account.id))
-			.map((group) => ({ group, identities: identitiesFor("group", group.id) }));
-		const direct = identitiesFor("account", account.id);
-		if (direct.length) sources.push({ group: null, identities: direct });
-		return sources;
-	}
 
 	function shareFor(account: CodexAccount): { group: string; value: number } | null {
 		for (const group of state.accountGroups) {
@@ -187,7 +174,6 @@ export default function CodexAccountsPage() {
 					quota={quotaById.get(account.id)}
 					refreshing={refreshing.has(account.id)}
 					share={shareFor(account)}
-					sources={sourcesFor(account)}
 					stats={statsById.get(account.id)}
 					subscription={subscriptions[account.id] ?? null}
 					totalTokens={totalTokens}
@@ -268,7 +254,7 @@ export default function CodexAccountsPage() {
 								<div className="flex items-center gap-1.5 text-xs leading-4" key={`${account.id}:${window.id}`}>
 									<span className="size-1.5 shrink-0 rounded-full" style={{ background: tone === "danger" ? VIZ.danger : VIZ.amber }} />
 									<span className="min-w-0 flex-1 truncate text-muted-foreground">
-										{shortAccountName(accountTitle(account))} · {windowLabel(window)}
+										{accountNickname(account)} · {windowLabel(window)}
 									</span>
 									<span className={cn("font-semibold whitespace-nowrap", tone === "danger" ? "text-danger" : "text-warning")}>
 										{window.limitReached ? "已耗尽" : at === null ? forecastCopy(window, now).title : soon ? `约 ${formatSpan(at - now)}后` : formatDateTime(at)}

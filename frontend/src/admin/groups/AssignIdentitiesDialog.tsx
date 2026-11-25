@@ -3,6 +3,7 @@ import { UserRoundIcon } from "lucide-react";
 
 import type { AccountGroup, RouteAssignment } from "@/admin-api";
 import { useAdmin } from "@/admin/context";
+import { accountNickname } from "@/admin/quota/model";
 import { replaceUserRoute } from "@/admin/routing-model";
 import { Tag } from "@/components/app/badges";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,7 @@ export function AssignIdentitiesDialog({ group, onClose }: { group: AccountGroup
 		if (!route) return null;
 		if (route.targetType === "group") return route.targetId === group.id ? null : (state.accountGroups.find((entry) => entry.id === route.targetId)?.name ?? "已移除的组");
 		const account = state.codexAccounts.find((entry) => entry.id === route.targetId);
-		return account ? `直连 ${account.oauth?.email ?? account.name}` : "已移除的账户";
+		return account ? `直连 ${accountNickname(account)}` : "已移除的账户";
 	};
 	const candidates: Candidate[] = state.users.map((user) => ({
 		id: user.id,

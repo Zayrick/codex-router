@@ -9,7 +9,7 @@ import { openGroupEditor, useGroupEditor } from "@/admin/groups/editor-store";
 import { GroupCard } from "@/admin/groups/GroupCard";
 import { useAnalytics } from "@/admin/hooks";
 import type { RouteIdentity } from "@/admin/quota/AccountCard";
-import { accountTitle, successRate } from "@/admin/quota/model";
+import { accountNickname, successRate } from "@/admin/quota/model";
 import { Legend, LegendItem, StackedBar } from "@/components/app/bars";
 import { StatCard } from "@/components/app/stat-card";
 import { VIZ } from "@/components/app/viz";
@@ -124,7 +124,7 @@ export default function GroupsPage() {
 					aside={<UsersIcon className="size-4 text-faint" />}
 					detail={
 						outside.length
-							? `${outside.map((account) => accountTitle(account)).join("、")} 未加入任何组${outside.every((account) => !account.enabled) ? "（已停用）" : ""}`
+							? `${outside.map((account) => accountNickname(account)).join("、")} 未加入任何组${outside.every((account) => !account.enabled) ? "（已停用）" : ""}`
 							: "所有账户都已加入账户组"
 					}
 					label="组内账户"

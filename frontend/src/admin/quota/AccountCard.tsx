@@ -1,10 +1,9 @@
-import { CheckCircle2Icon, CircleAlertIcon, InfoIcon, KeyRoundIcon, Layers3Icon, Link2Icon, RefreshCwIcon, TriangleAlertIcon, UserRoundIcon } from "lucide-react";
+import { CheckCircle2Icon, CircleAlertIcon, InfoIcon, KeyRoundIcon, RefreshCwIcon, TriangleAlertIcon, UserRoundIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import type { AccountGroup, AccountQuota, CodexAccount, SubscriptionInfo, UpstreamAccountStats, WindowForecast } from "@/admin-api";
+import type { AccountQuota, CodexAccount, SubscriptionInfo, UpstreamAccountStats, WindowForecast } from "@/admin-api";
 import { useAdmin } from "@/admin/context";
 import { DeleteConfirmationDialog } from "@/admin/dialogs";
-import { strategyLabel } from "@/admin/routing-model";
 import { Meter } from "@/components/app/bars";
 import { Tag } from "@/components/app/badges";
 import { Button } from "@/components/ui/button";
@@ -17,7 +16,7 @@ import { cn } from "@/lib/utils";
 
 import {
 	TONE_COLOR,
-	accountTitle,
+	accountNickname,
 	accountTone,
 	cacheRate,
 	forecastCopy,
@@ -39,19 +38,12 @@ export interface RouteIdentity {
 	name: string;
 }
 
-export interface RoutingSource {
-	/** Null for identities routed directly to the account. */
-	group: AccountGroup | null;
-	identities: RouteIdentity[];
-}
-
 /** Figma "account · …": header, risk insight, quota windows + timeline and 7-day usage. */
 export function AccountCard({
 	account,
 	quota,
 	stats,
 	totalTokens,
-	sources,
 	share,
 	subscription,
 	refreshing,
@@ -63,7 +55,6 @@ export function AccountCard({
 	stats: UpstreamAccountStats | undefined;
 	/** Tokens of all accounts in the same period, for the share. */
 	totalTokens: number;
-	sources: RoutingSource[];
 	/** Live routing weight in its weighted group, when any. */
 	share: { group: string; value: number } | null;
 	subscription: SubscriptionInfo | null;
@@ -72,7 +63,7 @@ export function AccountCard({
 	onRefresh: () => void;
 }) {
 	const { now, busy, updateCodexAccount, deleteCodexAccount } = useAdmin();
-	const title = accountTitle(account);
+	const title = accountNickname(account);
 	const plan = quota?.planType ?? account.subscription?.planType ?? null;
 	const tokenExpired = account.oauth ? account.oauth.expiresAt > 0 && account.oauth.expiresAt <= now : true;
 	const tone = accountTone(quota, now);
@@ -81,8 +72,6 @@ export function AccountCard({
 	const exhausting = windows.filter((window) => window.exhaustsBeforeReset || window.limitReached);
 	const isBusy = busy.has(`codex:${account.id}`);
 	const meta = [
-		account.oauth?.email && account.name !== account.oauth.email ? account.name : null,
-		maskAccountId(account.oauth?.accountId),
 		account.oauth?.expiresAt ? `Token 至 ${formatDay(account.oauth.expiresAt)}` : null,
 		quota?.sampledAt ? `同步于 ${formatSyncTime(quota.sampledAt, now)}` : null,
 		account.proxy ? `代理 ${proxyHost(account.proxy)}` : null,
@@ -190,9 +179,7 @@ export function AccountCard({
 					]}
 					tokens={formatTokens(stats?.totalTokens ?? 0)}
 					trend={stats?.trend ?? null}
-				>
-					<RoutingSources sources={sources} />
-				</UsagePanel>
+				 />
 			</div>
 		</Card>
 	);
@@ -285,33 +272,6 @@ export function ForecastCell({ forecast, compact = false }: { forecast: ReturnTy
 	);
 }
 
-function RoutingSources({ sources }: { sources: RoutingSource[] }) {
-	return (
-		<div className="flex flex-col gap-2">
-			<span className="text-[11.5px] leading-4 font-medium text-faint">路由来源</span>
-			{sources.length === 0 ? <span className="text-xs text-muted-foreground">未被任何路由使用</span> : null}
-			{sources.map((source) => (
-				<div className="flex flex-col gap-2" key={source.group?.id ?? "direct"}>
-					<span className="flex items-center gap-1.5 text-[12.5px] leading-5">
-						{source.group ? <Layers3Icon className="size-3.5" /> : <Link2Icon className="size-3.5" />}
-						<span className="font-bold">{source.group ? source.group.name : "直连"}</span>
-						<span className="text-[11.5px] text-faint">
-							{source.group ? `${strategyLabel(source.group.strategy)}${source.identities.length ? "" : " · 未分配"}` : "用户直接路由到此账户"}
-						</span>
-					</span>
-					{source.identities.length ? (
-						<div className="flex flex-wrap gap-1.5">
-							{source.identities.map((identity) => (
-								<IdentityChip identity={identity} key={identity.id} />
-							))}
-						</div>
-					) : null}
-				</div>
-			))}
-		</div>
-	);
-}
-
 export function IdentityChip({ identity, aside }: { identity: RouteIdentity; aside?: ReactNode }) {
 	return (
 		<span className="inline-flex max-w-full items-center gap-1 rounded-full border bg-card px-2 py-[3px] text-[11.5px] leading-4">
@@ -359,6 +319,7 @@ function AccountDetails({ account, quota, subscription }: { account: CodexAccoun
 	const metadata = subscription ?? account.subscription;
 	const credits = subscription?.rateLimitResetCredits.availableCount ?? null;
 	const rows: { label: string; value: string; danger?: boolean }[] = [
+		{ label: "邮箱", value: account.oauth?.email || "—" },
 		{ label: "Account ID", value: maskAccountId(account.oauth?.accountId) },
 		{ label: "开始时间", value: formatLong(metadata?.subscriptionActiveStart) },
 		{ label: "到期时间", value: formatLong(metadata?.subscriptionActiveUntil), danger: isPast(metadata?.subscriptionActiveUntil, now) },
@@ -378,7 +339,7 @@ function AccountDetails({ account, quota, subscription }: { account: CodexAccoun
 				{rows.map((row) => (
 					<span className="grid grid-cols-[96px_minmax(0,1fr)] gap-3 leading-4" key={row.label}>
 						<span className="opacity-70">{row.label}</span>
-						<b className={cn("text-right font-semibold", row.danger && "text-[color-mix(in_srgb,var(--danger)_55%,white)]")}>{row.value}</b>
+						<b className={cn("text-right font-semibold break-all", row.danger && "text-[color-mix(in_srgb,var(--danger)_55%,white)]")}>{row.value}</b>
 					</span>
 				))}
 			</TooltipContent>
