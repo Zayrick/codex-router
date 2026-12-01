@@ -11,13 +11,21 @@ use crate::{
 };
 
 use super::{
-    account_health::HealthView, config::AppConfig, state::AppState, usage_analytics::WindowUsage,
+    account_health::HealthView,
+    config::AppConfig,
+    state::AppState,
+    usage_analytics::{AccountTokenHistory, TOKEN_HISTORY_DAYS, WindowUsage},
     usage_store::CodexUsageStateRepository,
 };
 
 const HOUR_MS: i64 = 3_600_000;
-/// Burn rate is measured over this many recent hours.
-const BURN_RATE_HOURS: i64 = 3;
+const DAY_MS: i64 = 24 * HOUR_MS;
+/// Weight of the average token rate over the last 1, 2, … 7 days. The spans
+/// are nested, so recent days already count more: with equal weights the last
+/// 24 hours carry about 37 % of the estimate and the seventh day about 2 %.
+const HORIZON_WEIGHTS: [f64; TOKEN_HISTORY_DAYS] = [1.0; TOKEN_HISTORY_DAYS];
+/// Shorter histories than this fall back to the window's own average rate.
+const MIN_HISTORY_MS: i64 = HOUR_MS;
 /// Below this share used, the cost of 1 % is too noisy to report.
 const MIN_PERCENT_FOR_RATE: f64 = 1.0;
 
@@ -159,6 +167,19 @@ async fn account_quota(
         });
     let mut windows = Vec::new();
     if let Some(snapshot) = &snapshot {
+        let token_rate = if snapshot.windows.is_empty() {
+            None
+        } else {
+            let history = state
+                .usage
+                .account_token_history(account.id.clone(), now_ms)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(event = "quota_overview_history", status = "failed", error = %error);
+                    AccountTokenHistory::default()
+                });
+            weighted_token_rate(&history, now_ms)
+        };
         for window in &snapshot.windows {
             let start = window_start(window);
             let usage = match start {
@@ -167,7 +188,6 @@ async fn account_quota(
                     .account_window_usage(
                         account.id.clone(),
                         start,
-                        now_ms - BURN_RATE_HOURS * HOUR_MS,
                         &config.usage_tracking.model_prices,
                         config.usage_tracking.fast_cost_multiplier(),
                     )
@@ -178,7 +198,14 @@ async fn account_quota(
                     }),
                 None => WindowUsage::default(),
             };
-            windows.push(forecast(window, start, usage, snapshot.sampled_at, now_ms));
+            windows.push(forecast(
+                window,
+                start,
+                usage,
+                token_rate,
+                snapshot.sampled_at,
+                now_ms,
+            ));
         }
     }
     Ok(AccountQuota {
@@ -200,10 +227,39 @@ fn window_start(window: &MonitoredQuotaWindow) -> Option<i64> {
     Some(window.reset_at? - (length * 1000.0) as i64)
 }
 
+/// Tokens per hour, blending the average rates over the last 1 … 7 days.
+/// Spans reaching back before the account's first recorded request are
+/// skipped so a new account is not diluted by days it did not exist.
+fn weighted_token_rate(history: &AccountTokenHistory, now_ms: i64) -> Option<f64> {
+    let known_ms = now_ms - history.first_seen_at?;
+    if known_ms < MIN_HISTORY_MS {
+        return None;
+    }
+    let mut tokens = 0_i64;
+    let mut weighted = 0.0;
+    let mut weights = 0.0;
+    for (index, (day, weight)) in history.daily_tokens.iter().zip(HORIZON_WEIGHTS).enumerate() {
+        tokens += day;
+        let span_ms = (index as i64 + 1) * DAY_MS;
+        if known_ms < span_ms {
+            break;
+        }
+        weighted += weight * tokens as f64 / (span_ms / HOUR_MS) as f64;
+        weights += weight;
+    }
+    if weights > 0.0 {
+        Some(weighted / weights)
+    } else {
+        // Less than a day of history: everything is in the first bucket.
+        Some(history.daily_tokens[0] as f64 / (known_ms as f64 / HOUR_MS as f64))
+    }
+}
+
 fn forecast(
     window: &MonitoredQuotaWindow,
     window_start_at: Option<i64>,
     usage: WindowUsage,
+    tokens_per_hour: Option<f64>,
     sampled_at: i64,
     now_ms: i64,
 ) -> WindowForecast {
@@ -218,11 +274,9 @@ fn forecast(
     let cost_per_percent = measurable
         .filter(|_| usage.cost_usd > 0.0)
         .map(|used| usage.cost_usd / used);
-    let burn = match (tokens_per_percent, used, window_start_at) {
-        (Some(per_percent), _, _) => {
-            Some(usage.recent_tokens as f64 / BURN_RATE_HOURS as f64 / per_percent)
-        }
-        (None, Some(used), Some(start)) if sampled_at > start => {
+    let burn = match (tokens_per_percent, tokens_per_hour, used, window_start_at) {
+        (Some(per_percent), Some(rate), _, _) => Some(rate / per_percent),
+        (_, _, Some(used), Some(start)) if sampled_at > start => {
             Some(used / ((sampled_at - start) as f64 / HOUR_MS as f64))
         }
         _ => None,
@@ -279,20 +333,30 @@ mod tests {
         }
     }
 
+    fn history(
+        first_seen_days: i64,
+        now: i64,
+        daily_tokens: [i64; TOKEN_HISTORY_DAYS],
+    ) -> AccountTokenHistory {
+        AccountTokenHistory {
+            first_seen_at: Some(now - first_seen_days * DAY_MS),
+            daily_tokens,
+        }
+    }
+
     #[test]
-    fn projects_exhaustion_from_recent_burn() {
+    fn projects_exhaustion_from_the_weighted_rate() {
         let now = 10 * HOUR_MS;
         let window = window(50.0, now + 2 * HOUR_MS);
         let start = window_start(&window);
         assert_eq!(start, Some(now - 3 * HOUR_MS));
-        // 1 000 000 tokens for 50 % → 20 000 per 1 %; 3 h used 600 000 → 10 %/h.
+        // 1 000 000 tokens for 50 % → 20 000 per 1 %; 200 000 tokens/h → 10 %/h.
         let usage = WindowUsage {
             requests: 10,
             total_tokens: 1_000_000,
             cost_usd: 5.0,
-            recent_tokens: 600_000,
         };
-        let result = forecast(&window, start, usage, now, now);
+        let result = forecast(&window, start, usage, Some(200_000.0), now, now);
         assert_eq!(result.tokens_per_percent, Some(20_000.0));
         assert_eq!(result.cost_per_percent, Some(0.1));
         assert_eq!(result.burn_percent_per_hour, Some(10.0));
@@ -308,11 +372,66 @@ mod tests {
             &window,
             window_start(&window),
             WindowUsage::default(),
+            Some(200_000.0),
             now,
             now,
         );
         // 60 % over 3 h → 20 %/h → 2 h to go, exactly at reset.
         assert_eq!(result.burn_percent_per_hour, Some(20.0));
         assert_eq!(result.exhaust_at, Some(now + 2 * HOUR_MS));
+    }
+
+    #[test]
+    fn steady_usage_gives_the_same_rate_on_every_span() {
+        let now = 30 * DAY_MS;
+        let rate = weighted_token_rate(&history(30, now, [24_000; TOKEN_HISTORY_DAYS]), now);
+        assert_eq!(rate, Some(1_000.0));
+    }
+
+    #[test]
+    fn weights_recent_days_more_through_nested_spans() {
+        let now = 30 * DAY_MS;
+        let mut daily = [0; TOKEN_HISTORY_DAYS];
+        daily[0] = 24_000 * 7;
+        // Spans of 1 … 7 days average 7000, 3500, … 1000 tokens/h.
+        let expected = (1..=7).map(|days| 7_000.0 / days as f64).sum::<f64>() / 7.0;
+        let rate = weighted_token_rate(&history(30, now, daily), now).unwrap();
+        assert!((rate - expected).abs() < 1e-9);
+        daily.rotate_right(6);
+        // The same tokens a week ago only count in the 7-day span.
+        let rate = weighted_token_rate(&history(30, now, daily), now).unwrap();
+        assert!((rate - 1_000.0 / 7.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ignores_spans_before_the_first_request() {
+        let now = 30 * DAY_MS;
+        let mut daily = [0; TOKEN_HISTORY_DAYS];
+        daily[0] = 48_000;
+        daily[1] = 24_000;
+        // Two and a half days known: only the 1- and 2-day spans count.
+        let first_seen = AccountTokenHistory {
+            first_seen_at: Some(now - 60 * HOUR_MS),
+            daily_tokens: daily,
+        };
+        assert_eq!(
+            weighted_token_rate(&first_seen, now),
+            Some((2_000.0 + 1_500.0) / 2.0)
+        );
+        // Under a day: the average since the first request.
+        let fresh = AccountTokenHistory {
+            first_seen_at: Some(now - 4 * HOUR_MS),
+            daily_tokens: [8_000, 0, 0, 0, 0, 0, 0],
+        };
+        assert_eq!(weighted_token_rate(&fresh, now), Some(2_000.0));
+        let too_fresh = AccountTokenHistory {
+            first_seen_at: Some(now - HOUR_MS / 2),
+            daily_tokens: [8_000, 0, 0, 0, 0, 0, 0],
+        };
+        assert_eq!(weighted_token_rate(&too_fresh, now), None);
+        assert_eq!(
+            weighted_token_rate(&AccountTokenHistory::default(), now),
+            None
+        );
     }
 }

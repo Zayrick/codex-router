@@ -979,8 +979,18 @@ pub struct WindowUsage {
     pub requests: i64,
     pub total_tokens: i64,
     pub cost_usd: f64,
-    /// Tokens recorded at or after `recent_since`.
-    pub recent_tokens: i64,
+}
+
+/// Days of token history used for burn-rate estimates.
+pub const TOKEN_HISTORY_DAYS: usize = 7;
+
+/// Recent token history of one Codex account, for burn-rate estimates.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AccountTokenHistory {
+    /// Earliest usage event ever recorded for the account.
+    pub first_seen_at: Option<i64>,
+    /// Tokens per 24-hour bucket counted back from the query time: `[0]` is the last 24 hours.
+    pub daily_tokens: [i64; TOKEN_HISTORY_DAYS],
 }
 
 impl UsageStore {
@@ -988,7 +998,6 @@ impl UsageStore {
         &self,
         account_id: String,
         since: i64,
-        recent_since: i64,
         prices: &[ModelPrice],
         fast_cost_multiplier: f64,
     ) -> Result<WindowUsage> {
@@ -998,12 +1007,11 @@ impl UsageStore {
                 "SELECT model, service_tier = 'priority', COUNT(*), \
                         COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), \
                         COALESCE(SUM(cached_input_tokens), 0), COALESCE(SUM(cache_creation_input_tokens), 0), \
-                        COALESCE(SUM(total_tokens), 0), \
-                        COALESCE(SUM(CASE WHEN recorded_at_ms >= ?3 THEN total_tokens ELSE 0 END), 0) \
+                        COALESCE(SUM(total_tokens), 0) \
                  FROM usage_events WHERE codex_account_id = ?1 AND recorded_at_ms >= ?2 \
                  GROUP BY model, 2",
             )?;
-            let rows = statement.query_map(params![account_id, since, recent_since], |row| {
+            let rows = statement.query_map(params![account_id, since], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, bool>(1)?,
@@ -1014,19 +1022,57 @@ impl UsageStore {
                         row.get::<_, i64>(5)?,
                         row.get::<_, i64>(6)?,
                         row.get::<_, i64>(7)?,
-                        row.get::<_, i64>(8)?,
                     ],
                 ))
             })?;
             let mut usage = WindowUsage::default();
             for row in rows {
-                let (model, fast, [requests, input, output, cached, creation, total, recent]) = row?;
+                let (model, fast, [requests, input, output, cached, creation, total]) = row?;
                 usage.requests += requests;
                 usage.total_tokens += total;
-                usage.recent_tokens += recent;
                 usage.cost_usd += costs.token_cost(&model, fast, input, output, cached, creation);
             }
             Ok(usage)
+        })
+        .await
+    }
+
+    /// Tokens of one Codex account per day over the last week before `until`.
+    pub async fn account_token_history(
+        &self,
+        account_id: String,
+        until: i64,
+    ) -> Result<AccountTokenHistory> {
+        self.read(move |connection| {
+            let first_seen_at = connection.query_row(
+                "SELECT MIN(recorded_at_ms) FROM usage_events WHERE codex_account_id = ?1",
+                params![account_id],
+                |row| row.get::<_, Option<i64>>(0),
+            )?;
+            let mut history = AccountTokenHistory {
+                first_seen_at,
+                ..AccountTokenHistory::default()
+            };
+            let mut statement = connection.prepare(
+                "SELECT (?2 - recorded_at_ms) / ?3, COALESCE(SUM(total_tokens), 0) \
+                 FROM usage_events \
+                 WHERE codex_account_id = ?1 AND recorded_at_ms > ?2 - ?3 * ?4 AND recorded_at_ms <= ?2 \
+                 GROUP BY 1",
+            )?;
+            let rows = statement.query_map(
+                params![account_id, until, DAY, TOKEN_HISTORY_DAYS as i64],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?;
+            for row in rows {
+                let (day, tokens) = row?;
+                if let Some(bucket) = usize::try_from(day)
+                    .ok()
+                    .and_then(|day| history.daily_tokens.get_mut(day))
+                {
+                    *bucket += tokens;
+                }
+            }
+            Ok(history)
         })
         .await
     }
@@ -2817,5 +2863,62 @@ mod tests {
             .find(|group| group.session_id.is_empty())
             .unwrap();
         assert_eq!(loose.user_id, "key");
+    }
+
+    #[tokio::test]
+    async fn buckets_account_tokens_by_day() {
+        let path = std::env::temp_dir().join(format!(
+            "codex-router-token-history-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let store = UsageStore::open(path.clone()).unwrap();
+        let now = 30 * DAY;
+        let mut events = Vec::new();
+        for (index, at) in [
+            now,
+            now - HOUR,
+            now - DAY + 1,
+            now - DAY,
+            now - 6 * DAY - 1,
+            now - 7 * DAY + 1,
+            now - 7 * DAY,
+            now - 20 * DAY,
+            now + 1,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut current = event(at, "completed");
+            current.id = index as i64 + 1;
+            current.request_id = format!("req_history_{index}");
+            events.push(current);
+        }
+        let mut other = event(now - HOUR, "completed");
+        other.id = 100;
+        other.request_id = "req_other".into();
+        other.codex_account_id = "other".into();
+        events.push(other);
+        store
+            .read(move |connection| {
+                for event in &events {
+                    insert(connection, event);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let history = store
+            .account_token_history("acct".into(), now)
+            .await
+            .unwrap();
+        assert_eq!(history.first_seen_at, Some(now - 20 * DAY));
+        assert_eq!(history.daily_tokens, [330, 110, 0, 0, 0, 0, 220]);
+        let missing = store
+            .account_token_history("none".into(), now)
+            .await
+            .unwrap();
+        assert_eq!(missing, AccountTokenHistory::default());
+        let _ = std::fs::remove_file(path);
     }
 }

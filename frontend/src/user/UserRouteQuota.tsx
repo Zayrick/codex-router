@@ -88,7 +88,7 @@ export default function UserRouteQuota({ profile, analytics, now }: { profile: U
 						mode={span === "8d" ? "days" : "hours"}
 						now={now}
 					/>
-					<TimelineLegend note="预测基于该账户最近 3 小时的消耗速度；百分比为已用额度。" />
+					<TimelineLegend note="预测基于该账户近 7 天的加权消耗速度；百分比为已用额度。" />
 				</SectionCard>
 			) : null}
 		</section>

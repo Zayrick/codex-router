@@ -65,7 +65,7 @@ export function QuotaRiskCard() {
 					</Button>
 				</>
 			}
-			description="按耗尽风险排序 · 预测基于近 3 小时消耗"
+			description="按耗尽风险排序 · 预测基于近 7 天加权消耗"
 			title="额度风险"
 		>
 			{!quota ? (
